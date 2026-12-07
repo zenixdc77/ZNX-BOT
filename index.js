@@ -7,7 +7,7 @@ const PORT = process.env.PORT || 3000;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
 const SELLAUTH_SECRET = process.env.SELLAUTH_SECRET;
 
-const GIF_URL = "https://cdn.discordapp.com/attachments/1579149403111825530/1579308917346017471/standard_25.gif?ex=6b175d8c&is=6b160c0c&hm=c3f750448e78b930bda35e48b5d313042550be841409b93149e2b2bee5eb5346&";
+const GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
 
 app.get("/", (req, res) => {
   res.send("ZNX BOT is online!");
@@ -91,16 +91,18 @@ app.post(
         : [];
 
       const productText = items.length
-        ? items.map(item => {
-            const name =
-              item.product?.name ||
-              item.custom_name ||
-              item.variant?.name ||
-              "Product";
+        ? items.map(item =>
+            item.product?.name ||
+            item.custom_name ||
+            item.variant?.name ||
+            "Product"
+          ).join(", ")
+        : "Order";
 
-            return `🛒 **Product:**\n${name}\n\n⏳ **Quantity:** \`${item.quantity || 1}\``;
-          }).join("\n\n")
-        : "🛒 **Product:** Order";
+      const quantity = items.reduce(
+        (sum, item) => sum + Number(item.quantity || 1),
+        0
+      );
 
       const price = invoice.price ?? invoice.paid ?? "0.00";
       const currency = invoice.currency || "EUR";
@@ -113,18 +115,25 @@ app.post(
       const gateway = invoice.gateway || "";
 
       const method =
-        gateway && !methodName.toLowerCase().includes(gateway.toLowerCase())
+        gateway &&
+        !methodName.toLowerCase().includes(gateway.toLowerCase())
           ? `${methodName} (${gateway})`
           : methodName;
 
       const orderId = invoice.id || "Unavailable";
 
       const description = [
-        productText,
-        `💸 **Price:** \`${price} ${currency}\``,
-        `💳 **Method:** \`${method}\``,
-        `\n**Order ID:** ||${orderId}||`
-      ].join("\n\n");
+        "# ✅ NEW ORDER COMPLETED",
+        "━━━━━━━━━━━━━━━━━━━━",
+        `**Product:**\n${productText}`,
+        "",
+        "",
+        `**Quantity:** \`${quantity}\``,
+        `**Price:** \`${price} ${currency}\``,
+        `**Method:** \`${method}\``,
+        "",
+        `**Order ID:** ||${orderId}||`
+      ].join("\n");
 
       const response = await fetch(DISCORD_WEBHOOK, {
         method: "POST",
@@ -134,7 +143,6 @@ app.post(
         body: JSON.stringify({
           allowed_mentions: { parse: [] },
           embeds: [{
-            title: "# NEW ORDER COMPLETED",
             description: description.slice(0, 4000),
             color: 0xE02050,
             image: {
