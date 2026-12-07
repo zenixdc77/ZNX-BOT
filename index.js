@@ -127,7 +127,6 @@ app.post(
         "━━━━━━━━━━━━━━━━━━━━",
         `**Product:**\n${productText}`,
         "",
-        "",
         `**Quantity:** \`${quantity}\``,
         `**Price:** \`${price} ${currency}\``,
         `**Method:** \`${method}\``,
