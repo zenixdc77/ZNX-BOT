@@ -1,13 +1,13 @@
-
 {
   "name": "znx-bot",
   "version": "1.0.0",
-  "description": "ZNX SHOP automatic Discord order bot",
+  "description": "ZNX SHOP Discord automation bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "discord.js": "^14.19.3"
   }
 }
