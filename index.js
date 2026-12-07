@@ -39,10 +39,10 @@ const TICKET_PANEL_CHANNEL_ID = "1579152230085300294";
 const TICKET_CATEGORY_NAME = "🎫 TICKETS";
 
 const PANEL_GIF =
-"https://cdn.discordapp.com/attachments/1579149403111825530/1579619706028163123/standard_26.gif?ex=6b187efd&is=6b172d7d&hm=e10475c47e69d8a7884ec5ebfe7b8c8fc8c2d050f298146c6cc1664178489786&";
+  "https://cdn.discordapp.com/attachments/1579149403111825530/1579619706028163123/standard_26.gif?ex=6b187efd&is=6b172d7d&hm=e10475c47e69d8a7884ec5ebfe7b8c8fc8c2d050f298146c6cc1664178489786&";
 
-const FEEDBACK_GIF =
-"https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
+const GIF_URL =
+  "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
 
 const client = new Client({
   intents: [
@@ -63,7 +63,7 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("ticket")
-    .setDescription("Post the ZNX SHOP ticket panel"),
+    .setDescription("Post the support ticket panel"),
 
   new SlashCommandBuilder()
     .setName("close")
@@ -73,8 +73,7 @@ const commands = [
     .setName("rename")
     .setDescription("Rename the current ticket")
     .addStringOption(option =>
-      option
-        .setName("name")
+      option.setName("name")
         .setDescription("New ticket name")
         .setRequired(true)
     )
@@ -84,12 +83,38 @@ function isStaff(member) {
   return member?.roles?.cache?.has(STAFF_ROLE_ID) || false;
 }
 
-function safeText(value, max = 1000) {
+function cleanText(value, max = 1000) {
   return String(value || "")
     .replace(/@/g, "@\u200b")
     .replace(/`/g, "'")
     .slice(0, max);
 }
+
+// ==============================
+// DISCORD COMMAND REGISTRATION
+// ==============================
+
+client.once(Events.ClientReady, async readyClient => {
+  console.log(`ZNX BOT logged in as ${readyClient.user.tag}`);
+
+  try {
+    const rest = new REST({ version: "10" })
+      .setToken(DISCORD_BOT_TOKEN);
+
+    await rest.put(
+      Routes.applicationCommands(readyClient.user.id),
+      { body: commands }
+    );
+
+    console.log("Slash commands registered!");
+  } catch (error) {
+    console.error("Command registration error:", error);
+  }
+});
+
+// ==============================
+// TICKET CATEGORY
+// ==============================
 
 async function getTicketCategory(guild) {
   let category = guild.channels.cache.find(
@@ -108,22 +133,21 @@ async function getTicketCategory(guild) {
           deny: [PermissionFlagsBits.ViewChannel]
         },
         {
-          id: client.user.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory,
-            PermissionFlagsBits.ManageChannels,
-            PermissionFlagsBits.EmbedLinks
-          ]
-        },
-        {
           id: STAFF_ROLE_ID,
           allow: [
             PermissionFlagsBits.ViewChannel,
             PermissionFlagsBits.SendMessages,
             PermissionFlagsBits.ReadMessageHistory,
             PermissionFlagsBits.AttachFiles
+          ]
+        },
+        {
+          id: client.user.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.ManageChannels
           ]
         }
       ]
@@ -133,226 +157,9 @@ async function getTicketCategory(guild) {
   return category;
 }
 
-async function sendToDiscord(message) {
-  if (!DISCORD_WEBHOOK) {
-    throw new Error("DISCORD_WEBHOOK is missing");
-  }
-
-  const response = await fetch(DISCORD_WEBHOOK, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(message)
-  });
-
-  if (!response.ok) {
-    throw new Error("Discord webhook failed: " + response.status);
-  }
-}
-
-// SELLAUTH WEBHOOK SECURITY
-
-function verifyWebhook(req) {
-  const id = req.headers["webhook-id"];
-  const timestamp = req.headers["webhook-timestamp"];
-  const signatureHeader = req.headers["webhook-signature"];
-
-  if (!id || !timestamp || !signatureHeader || !SELLAUTH_SECRET) {
-    return false;
-  }
-
-  if (!SELLAUTH_SECRET.startsWith("whsec_")) {
-    return false;
-  }
-
-  const time = Number(timestamp);
-
-  if (!Number.isInteger(time)) return false;
-  if (Math.abs(Date.now() / 1000 - time) > 300) return false;
-
-  const secret = Buffer.from(
-    SELLAUTH_SECRET.slice(6),
-    "base64"
-  );
-
-  const body = req.body.toString("utf8");
-  const signedContent = `${id}.${timestamp}.${body}`;
-
-  const expected = crypto
-    .createHmac("sha256", secret)
-    .update(signedContent)
-    .digest("base64");
-
-  for (const entry of signatureHeader.split(/\s+/)) {
-    const [version, signature] = entry.split(",", 2);
-
-    if (version !== "v1" || !signature) continue;
-
-    const received = Buffer.from(signature);
-    const correct = Buffer.from(expected);
-
-    if (
-      received.length === correct.length &&
-      crypto.timingSafeEqual(received, correct)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-// SELLAUTH FEEDBACK NOTIFICATION
-
-async function sendFeedbackNotification(feedbackId) {
-  if (!SELLAUTH_API_KEY) {
-    throw new Error("SELLAUTH_API_KEY is missing");
-  }
-
-  const apiResponse = await fetch(
-    `https://api.sellauth.com/v1/shops/${SHOP_ID}/feedbacks/${feedbackId}`,
-    {
-      headers: {
-        Authorization: `Bearer ${SELLAUTH_API_KEY}`,
-        Accept: "application/json"
-      }
-    }
-  );
-
-  if (!apiResponse.ok) {
-    throw new Error("Could not retrieve SellAuth feedback");
-  }
-
-  const result = await apiResponse.json();
-  const feedback = result.feedback || {};
-
-  const comment = safeText(
-    feedback.message || "No comment provided"
-  );
-
-  const rating = Math.max(
-    0,
-    Math.min(5, Number(feedback.rating || 0))
-  );
-
-  const stars = "⭐".repeat(rating) || "No rating";
-
-  const date = feedback.created_at
-    ? new Date(feedback.created_at).toLocaleString("en-US", {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: "Europe/Berlin"
-      })
-    : "Unavailable";
-
-  const description = [
-    "A new feedback has been received for ZNX SHOP",
-    "Thank you for your feedback! ❤️",
-    "",
-    "📝 **Comment:**",
-    `\`${comment}\``,
-    "",
-    "⚡ **Rating:**",
-    `\`${stars}\``,
-    "",
-    "📆 **Date:**",
-    `\`${date}\``,
-    "",
-    `🆔 **Feedback ID:** ||${feedback.id || feedbackId}||`
-  ].join("\n");
-
-  await sendToDiscord({
-    allowed_mentions: { parse: [] },
-    embeds: [{
-      title: "💬 New Feedback Received",
-      description: description.slice(0, 4000),
-      color: 0xE02050,
-      image: { url: FEEDBACK_GIF },
-      footer: { text: "ZNX SHOP • FEEDBACK" },
-      timestamp: new Date().toISOString()
-    }],
-    components: [{
-      type: 1,
-      components: [{
-        type: 2,
-        style: 5,
-        label: "🌐 Visit our Website",
-        url: WEBSITE_URL
-      }]
-    }]
-  });
-}
-
-// ORDER NOTIFICATION
-
-async function sendOrderNotification(payload) {
-  const invoice = payload.data?.invoice || {};
-  const items = Array.isArray(invoice.items)
-    ? invoice.items
-    : [];
-
-  const productText = items.length
-    ? items.map(item =>
-        item.product?.name ||
-        item.custom_name ||
-        item.variant?.name ||
-        "Product"
-      ).join(", ")
-    : "Order";
-
-  const quantity = items.reduce(
-    (sum, item) => sum + Number(item.quantity || 1),
-    0
-  );
-
-  const price = invoice.price ?? invoice.paid ?? "0.00";
-  const currency = invoice.currency || "EUR";
-
-  const methodName =
-    invoice.payment_method?.name ||
-    invoice.gateway ||
-    "Unknown";
-
-  const gateway = invoice.gateway || "";
-
-  const method =
-    gateway &&
-    !methodName.toLowerCase().includes(gateway.toLowerCase())
-      ? `${methodName} (${gateway})`
-      : methodName;
-
-  const orderId = invoice.id || "Unavailable";
-
-  const description = [
-    "# ✅ NEW ORDER COMPLETED",
-    "━━━━━━━━━━━━━━━━━━━━",
-    `**Product:**\n${productText}`,
-    "",
-    `**Quantity:** \`${quantity}\``,
-    `**Price:** \`${price} ${currency}\``,
-    `**Method:** \`${method}\``,
-    "",
-    `**Order ID:** ||${orderId}||`
-  ].join("\n");
-
-  await sendToDiscord({
-    allowed_mentions: { parse: [] },
-    embeds: [{
-      description: description.slice(0, 4000),
-      color: 0xE02050,
-      image: { url: FEEDBACK_GIF },
-      footer: { text: "ZNX SHOP • SALES" },
-      timestamp: new Date().toISOString()
-    }]
-  });
-}
-
+// ==============================
 // TICKET PANEL
+// ==============================
 
 async function postTicketPanel(guild) {
   const channel = await guild.channels.fetch(
@@ -360,7 +167,7 @@ async function postTicketPanel(guild) {
   );
 
   if (!channel || !channel.isTextBased()) {
-    throw new Error("Ticket panel channel not found");
+    throw new Error("Ticket panel channel not found.");
   }
 
   const embed = new EmbedBuilder()
@@ -402,15 +209,17 @@ async function postTicketPanel(guild) {
       }
     );
 
-  const row = new ActionRowBuilder().addComponents(menu);
-
   await channel.send({
     embeds: [embed],
-    components: [row]
+    components: [
+      new ActionRowBuilder().addComponents(menu)
+    ]
   });
 }
 
-// CREATE TICKET
+// ==============================
+// CREATE PRIVATE TICKET
+// ==============================
 
 async function createTicket(interaction, type) {
   const guild = interaction.guild;
@@ -423,7 +232,7 @@ async function createTicket(interaction, type) {
 
   if (existing) {
     return interaction.reply({
-      content: `❌ You already have an open ticket: ${existing}`,
+      content: `❌ You already have a ticket: ${existing}`,
       ephemeral: true
     });
   }
@@ -434,10 +243,10 @@ async function createTicket(interaction, type) {
     name: `${type}-${user.username}`
       .toLowerCase()
       .replace(/[^a-z0-9-]/g, "")
-      .slice(0, 80),
+      .slice(0, 90),
     type: ChannelType.GuildText,
     parent: category.id,
-    topic: `ticket-owner:${user.id} | ticket-type:${type}`,
+    topic: `ticket-owner:${user.id}|ticket-type:${type}`,
     permissionOverwrites: [
       {
         id: guild.roles.everyone.id,
@@ -482,20 +291,20 @@ async function createTicket(interaction, type) {
       `Welcome ${user}!\n\n` +
       `**Ticket category:** ${type.toUpperCase()}\n\n` +
       "Please explain your issue clearly. A staff member will assist you as soon as possible."
-    )
-    .setFooter({ text: "ZNX SHOP • SUPPORT" });
+    );
 
   if (type === "replace") {
     embed.addFields({
       name: "♻️ Replacement verification",
       value:
-        "Please send your SellAuth invoice ID or invoice link first.\n\n" +
-        "After that, upload a video showing the login attempt and the exact issue.\n\n" +
-        "Staff must check your order before approving the request."
+        "1. Send your SellAuth invoice ID or invoice link.\n" +
+        "2. Upload a video showing your login attempt and the exact issue.\n" +
+        "3. Wait for staff to review your evidence.\n\n" +
+        "Please do not send passwords or other sensitive account information."
     });
   }
 
-  const closeRow = new ActionRowBuilder().addComponents(
+  const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId("ticket_cancel")
       .setLabel("Cancel Ticket")
@@ -505,28 +314,30 @@ async function createTicket(interaction, type) {
   await channel.send({
     content: `${user} <@&${STAFF_ROLE_ID}>`,
     embeds: [embed],
-    components: [closeRow],
+    components: [row],
     allowedMentions: {
       users: [user.id],
       roles: [STAFF_ROLE_ID]
     }
   });
 
-  await interaction.reply({
+  return interaction.reply({
     content: `✅ Your ticket has been created: ${channel}`,
     ephemeral: true
   });
 }
 
-// STAFF REVIEW PANEL
+// ==============================
+// STAFF REVIEW
+// ==============================
 
 async function sendStaffReview(channel) {
   const embed = new EmbedBuilder()
     .setColor(0xE02050)
-    .setTitle("🔒 STAFF REVIEW")
+    .setTitle("🔒 REPLACEMENT • STAFF REVIEW")
     .setDescription(
-      "A replacement request is ready for staff review.\n\n" +
-      "Check the invoice, customer information and uploaded video before making a decision."
+      "The customer has uploaded video evidence.\n\n" +
+      "Please check the invoice and evidence before deciding."
     );
 
   const row = new ActionRowBuilder().addComponents(
@@ -534,10 +345,12 @@ async function sendStaffReview(channel) {
       .setCustomId("claim_ticket")
       .setLabel("Claim Ticket")
       .setStyle(ButtonStyle.Primary),
+
     new ButtonBuilder()
       .setCustomId("view_ticket")
       .setLabel("View Ticket")
       .setStyle(ButtonStyle.Secondary),
+
     new ButtonBuilder()
       .setCustomId("done_ticket")
       .setLabel("Done")
@@ -552,13 +365,18 @@ async function sendStaffReview(channel) {
   });
 }
 
-// COMPLETE TICKET
+// ==============================
+// FINISH TICKET
+// ==============================
 
 async function completeTicket(channel) {
-  const topic = channel.topic || "";
-  const ownerId = topic.match(/ticket-owner:(\d+)/)?.[1];
+  const ownerId = channel.topic?.match(
+    /ticket-owner:(\d+)/
+  )?.[1];
 
-  if (!ownerId) return;
+  if (!ownerId) {
+    throw new Error("Ticket owner not found.");
+  }
 
   await channel.setName(
     `done-${channel.name.replace(/^done-/, "").slice(0, 85)}`
@@ -568,8 +386,8 @@ async function completeTicket(channel) {
     .setColor(0xE02050)
     .setTitle("✅ YOUR TICKET IS COMPLETED")
     .setDescription(
-      "Thank you for contacting ZNX SHOP!\n\n" +
-      "Please leave your rating and feedback below. Both are required before closing your ticket."
+      "Thank you for contacting ZNX SHOP! ❤️\n\n" +
+      "Please leave your rating and comment below. Both are required before closing your ticket."
     );
 
   const row = new ActionRowBuilder().addComponents(
@@ -577,6 +395,7 @@ async function completeTicket(channel) {
       .setCustomId("leave_review")
       .setLabel("⭐ Leave a Review")
       .setStyle(ButtonStyle.Success),
+
     new ButtonBuilder()
       .setCustomId("customer_close")
       .setLabel("🔒 Close Ticket")
@@ -592,9 +411,11 @@ async function completeTicket(channel) {
   });
 }
 
-// FEEDBACK MODAL
+// ==============================
+// REVIEW MODAL
+// ==============================
 
-function createReviewModal() {
+function makeReviewModal() {
   const modal = new ModalBuilder()
     .setCustomId("review_modal")
     .setTitle("ZNX SHOP • Leave Feedback");
@@ -613,7 +434,6 @@ function createReviewModal() {
     .setLabel("Your comment")
     .setPlaceholder("Write your experience...")
     .setStyle(TextInputStyle.Paragraph)
-    .setMinLength(1)
     .setMaxLength(1000)
     .setRequired(true);
 
@@ -625,27 +445,9 @@ function createReviewModal() {
   return modal;
 }
 
-// DISCORD READY
-
-client.once(Events.ClientReady, async readyClient => {
-  console.log(`ZNX BOT logged in as ${readyClient.user.tag}`);
-
-  try {
-    const rest = new REST({ version: "10" })
-      .setToken(DISCORD_BOT_TOKEN);
-
-    await rest.put(
-      Routes.applicationCommands(readyClient.user.id),
-      { body: commands }
-    );
-
-    console.log("ZNX BOT slash commands registered!");
-  } catch (error) {
-    console.error("Command registration error:", error);
-  }
-});
-
-// INTERACTIONS
+// ==============================
+// DISCORD INTERACTIONS
+// ==============================
 
 client.on(Events.InteractionCreate, async interaction => {
   try {
@@ -665,7 +467,7 @@ client.on(Events.InteractionCreate, async interaction => {
           .addFields(
             { name: "/ping", value: "Check if the bot is online." },
             { name: "/help", value: "Show this command list." },
-            { name: "/ticket", value: "Post the ticket panel." },
+            { name: "/ticket", value: "Post the support panel." },
             { name: "/close", value: "Staff: close a ticket." },
             { name: "/rename", value: "Staff: rename a ticket." }
           );
@@ -687,15 +489,13 @@ client.on(Events.InteractionCreate, async interaction => {
         await interaction.deferReply({ ephemeral: true });
         await postTicketPanel(interaction.guild);
 
-        return interaction.editReply(
-          "✅ Ticket panel posted successfully!"
-        );
+        return interaction.editReply("✅ Ticket panel posted!");
       }
 
       if (interaction.commandName === "close") {
         if (!isStaff(interaction.member)) {
           return interaction.reply({
-            content: "❌ Staff only. Customers cannot use this command.",
+            content: "❌ Staff only.",
             ephemeral: true
           });
         }
@@ -742,7 +542,7 @@ client.on(Events.InteractionCreate, async interaction => {
         await interaction.channel.setName(name);
 
         return interaction.reply({
-          content: `✅ Ticket renamed to **${name}**.`,
+          content: `✅ Ticket renamed to ${name}.`,
           ephemeral: true
         });
       }
@@ -750,14 +550,178 @@ client.on(Events.InteractionCreate, async interaction => {
 
     if (interaction.isStringSelectMenu()) {
       if (interaction.customId === "ticket_create") {
-        return createTicket(
-          interaction,
-          interaction.values[0]
-        );
+        return createTicket(interaction, interaction.values[0]);
       }
     }
 
     if (interaction.isButton()) {
       const channel = interaction.channel;
-      const topic = channel?.topic || "";
-      const o
+      const ownerId = channel?.topic?.match(
+        /ticket-owner:(\d+)/
+      )?.[1];
+
+      if (interaction.customId === "ticket_cancel") {
+        if (
+          interaction.user.id !== ownerId &&
+          !isStaff(interaction.member)
+        ) {
+          return interaction.reply({
+            content: "❌ You cannot close this ticket.",
+            ephemeral: true
+          });
+        }
+
+        await interaction.reply("🔒 Ticket is closing.");
+        return channel.delete();
+      }
+
+      if (interaction.customId === "claim_ticket") {
+        if (!isStaff(interaction.member)) {
+          return interaction.reply({
+            content: "❌ Staff only.",
+            ephemeral: true
+          });
+        }
+
+        return interaction.reply({
+          content: `✅ Ticket claimed by ${interaction.user}.`
+        });
+      }
+
+      if (interaction.customId === "view_ticket") {
+        if (!isStaff(interaction.member)) {
+          return interaction.reply({
+            content: "❌ Staff only.",
+            ephemeral: true
+          });
+        }
+
+        return interaction.reply({
+          content: "Please review the invoice ID and video in this ticket.",
+          ephemeral: true
+        });
+      }
+
+      if (interaction.customId === "done_ticket") {
+        if (!isStaff(interaction.member)) {
+          return interaction.reply({
+            content: "❌ Staff only.",
+            ephemeral: true
+          });
+        }
+
+        await interaction.deferUpdate();
+        return completeTicket(channel);
+      }
+
+      if (interaction.customId === "leave_review") {
+        if (interaction.user.id !== ownerId) {
+          return interaction.reply({
+            content: "❌ Only the ticket owner can leave a review.",
+            ephemeral: true
+          });
+        }
+
+        return interaction.showModal(makeReviewModal());
+      }
+
+      if (interaction.customId === "customer_close") {
+        if (interaction.user.id !== ownerId) {
+          return interaction.reply({
+            content: "❌ Only the ticket owner can close this ticket.",
+            ephemeral: true
+          });
+        }
+
+        if (!channel.topic?.includes("review-submitted:true")) {
+          return interaction.reply({
+            content: "❌ Please submit your rating and comment first.",
+            ephemeral: true
+          });
+        }
+
+        await interaction.reply("🔒 Thank you! Closing your ticket.");
+        return channel.delete();
+      }
+    }
+
+    if (interaction.isModalSubmit()) {
+      if (interaction.customId === "review_modal") {
+        const channel = interaction.channel;
+        const ownerId = channel.topic?.match(
+          /ticket-owner:(\d+)/
+        )?.[1];
+
+        if (interaction.user.id !== ownerId) {
+          return interaction.reply({
+            content: "❌ Only the ticket owner can submit this review.",
+            ephemeral: true
+          });
+        }
+
+        const rating = interaction.fields
+          .getTextInputValue("rating")
+          .trim();
+
+        const comment = cleanText(
+          interaction.fields.getTextInputValue("comment")
+        );
+
+        if (!/^[1-5]$/.test(rating)) {
+          return interaction.reply({
+            content: "❌ Rating must be a number from 1 to 5.",
+            ephemeral: true
+          });
+        }
+
+        if (!comment.trim()) {
+          return interaction.reply({
+            content: "❌ Please enter a comment.",
+            ephemeral: true
+          });
+        }
+
+        if (channel.topic?.includes("review-submitted:true")) {
+          return interaction.reply({
+            content: "❌ You have already submitted your review.",
+            ephemeral: true
+          });
+        }
+
+        await channel.setTopic(
+          `${channel.topic}|review-submitted:true`
+        );
+
+        const feedbackChannel = await client.channels.fetch(
+          FEEDBACK_CHANNEL_ID
+        );
+
+        const stars = "⭐".repeat(Number(rating));
+
+        const description = [
+          "A new feedback has been received for ZNX SHOP",
+          "Thank you for your feedback! ❤️",
+          "",
+          "📝 **Comment:**",
+          `\`${comment}\``,
+          "",
+          "⚡ **Rating:**",
+          `\`${stars}\``,
+          "",
+          "📆 **Date:**",
+          `\`${new Date().toLocaleString("en-US", {
+            timeZone: "Europe/Berlin"
+          })}\``,
+          "",
+          `🆔 **Feedback ID:** ||${Date.now()}||`
+        ].join("\n");
+
+        await feedbackChannel.send({
+          allowedMentions: { parse: [] },
+          embeds: [{
+            title: "💬 New Feedback Received",
+            description,
+            color: 0xE02050,
+            image: { url: GIF_URL },
+            footer: { text: "ZNX SHOP • FEEDBACK" },
+            time
