@@ -1,10 +1,20 @@
 const express = require("express");
 const crypto = require("crypto");
+const {
+  Client,
+  GatewayIntentBits,
+  Events,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  EmbedBuilder
+} = require("discord.js");
 
 const app = express();
 
 const PORT = process.env.PORT || 3000;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
+const DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const SELLAUTH_SECRET = process.env.SELLAUTH_SECRET;
 const SELLAUTH_API_KEY = process.env.SELLAUTH_API_KEY;
 
@@ -13,10 +23,90 @@ const WEBSITE_URL = "https://znx-shop.mysellauth.com/";
 
 const GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
 
+// REAL DISCORD BOT
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds]
+});
+
+const commands = [
+  new SlashCommandBuilder()
+    .setName("ping")
+    .setDescription("Check if ZNX BOT is online"),
+
+  new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("Show ZNX BOT commands")
+].map(command => command.toJSON());
+
+client.once(Events.ClientReady, async readyClient => {
+  console.log(`ZNX BOT logged in as ${readyClient.user.tag}`);
+
+  try {
+    const rest = new REST({ version: "10" })
+      .setToken(DISCORD_BOT_TOKEN);
+
+    await rest.put(
+      Routes.applicationCommands(readyClient.user.id),
+      { body: commands }
+    );
+
+    console.log("ZNX BOT slash commands registered!");
+  } catch (error) {
+    console.error("Command registration error:", error.message);
+  }
+});
+
+client.on(Events.InteractionCreate, async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+
+  try {
+    if (interaction.commandName === "ping") {
+      await interaction.reply({
+        content: "🏓 **ZNX BOT is online!** ❤️",
+        ephemeral: true
+      });
+    }
+
+    if (interaction.commandName === "help") {
+      const embed = new EmbedBuilder()
+        .setColor(0xE02050)
+        .setTitle("🤖 ZNX BOT • Commands")
+        .setDescription("Welcome to ZNX SHOP automation!")
+        .addFields(
+          {
+            name: "🏓 /ping",
+            value: "Check if the bot is online."
+          },
+          {
+            name: "📖 /help",
+            value: "Show this command list."
+          }
+        )
+        .setFooter({ text: "ZNX SHOP • PREMIUM AUTOMATION" });
+
+      await interaction.reply({
+        embeds: [embed],
+        ephemeral: true
+      });
+    }
+  } catch (error) {
+    console.error("Command error:", error.message);
+
+    if (!interaction.replied) {
+      await interaction.reply({
+        content: "Something went wrong. Please try again.",
+        ephemeral: true
+      });
+    }
+  }
+});
+
+// WEBSITE STATUS
 app.get("/", (req, res) => {
   res.send("ZNX BOT is online!");
 });
 
+// SELLAUTH WEBHOOK SECURITY
 function verifyWebhook(req) {
   const id = req.headers["webhook-id"];
   const timestamp = req.headers["webhook-timestamp"];
@@ -65,7 +155,12 @@ function verifyWebhook(req) {
   return false;
 }
 
+// SEND DISCORD WEBHOOK MESSAGE
 async function sendToDiscord(message) {
+  if (!DISCORD_WEBHOOK) {
+    throw new Error("DISCORD_WEBHOOK is missing");
+  }
+
   const response = await fetch(DISCORD_WEBHOOK, {
     method: "POST",
     headers: {
@@ -80,6 +175,7 @@ async function sendToDiscord(message) {
   }
 }
 
+// FEEDBACK NOTIFICATION
 async function sendFeedbackNotification(feedbackId) {
   if (!SELLAUTH_API_KEY) {
     throw new Error("SELLAUTH_API_KEY is missing");
@@ -150,12 +246,8 @@ async function sendFeedbackNotification(feedbackId) {
       title: "💬 New Feedback Received",
       description: description.slice(0, 4000),
       color: 0xE02050,
-      image: {
-        url: GIF_URL
-      },
-      footer: {
-        text: "ZNX SHOP • FEEDBACK"
-      },
+      image: { url: GIF_URL },
+      footer: { text: "ZNX SHOP • FEEDBACK" },
       timestamp: new Date().toISOString()
     }],
     components: [{
@@ -172,6 +264,7 @@ async function sendFeedbackNotification(feedbackId) {
   console.log("ZNX SHOP feedback notification sent!");
 }
 
+// ORDER NOTIFICATION
 async function sendOrderNotification(payload) {
   const invoice = payload.data?.invoice || {};
   const items = Array.isArray(invoice.items)
@@ -227,12 +320,8 @@ async function sendOrderNotification(payload) {
     embeds: [{
       description: description.slice(0, 4000),
       color: 0xE02050,
-      image: {
-        url: GIF_URL
-      },
-      footer: {
-        text: "ZNX SHOP • SALES"
-      },
+      image: { url: GIF_URL },
+      footer: { text: "ZNX SHOP • SALES" },
       timestamp: new Date().toISOString()
     }]
   });
@@ -240,6 +329,7 @@ async function sendOrderNotification(payload) {
   console.log("ZNX SHOP sale notification sent!");
 }
 
+// SELLAUTH WEBHOOK ENDPOINT
 app.post(
   "/sellauth/webhook",
   express.raw({ type: "application/json" }),
@@ -291,6 +381,16 @@ app.post(
   }
 );
 
+// START SERVER
 app.listen(PORT, () => {
-  console.log("ZNX BOT is online!");
+  console.log("ZNX BOT web server is online!");
 });
+
+// START DISCORD BOT
+if (DISCORD_BOT_TOKEN) {
+  client.login(DISCORD_BOT_TOKEN).catch(error => {
+    console.error("Discord login failed:", error.message);
+  });
+} else {
+  console.error("DISCORD_BOT_TOKEN is missing!");
+}
