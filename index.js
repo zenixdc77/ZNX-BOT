@@ -6,6 +6,10 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
 const SELLAUTH_SECRET = process.env.SELLAUTH_SECRET;
+const SELLAUTH_API_KEY = process.env.SELLAUTH_API_KEY;
+
+const SHOP_ID = 285769;
+const WEBSITE_URL = "https://znx-shop.mysellauth.com/";
 
 const GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
 
@@ -61,6 +65,181 @@ function verifyWebhook(req) {
   return false;
 }
 
+async function sendToDiscord(message) {
+  const response = await fetch(DISCORD_WEBHOOK, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(message)
+  });
+
+  if (!response.ok) {
+    console.error("Discord error:", response.status);
+    throw new Error("Discord message failed");
+  }
+}
+
+async function sendFeedbackNotification(feedbackId) {
+  if (!SELLAUTH_API_KEY) {
+    throw new Error("SELLAUTH_API_KEY is missing");
+  }
+
+  const apiResponse = await fetch(
+    `https://api.sellauth.com/v1/shops/${SHOP_ID}/feedbacks/${feedbackId}`,
+    {
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${SELLAUTH_API_KEY}`,
+        "Accept": "application/json"
+      }
+    }
+  );
+
+  if (!apiResponse.ok) {
+    console.error("SellAuth feedback API error:", apiResponse.status);
+    throw new Error("Could not retrieve feedback");
+  }
+
+  const result = await apiResponse.json();
+  const feedback = result.feedback || {};
+
+  const comment = String(feedback.message || "No comment provided")
+    .replace(/@/g, "@\u200b")
+    .replace(/`/g, "'")
+    .slice(0, 1000);
+
+  const rating = Math.max(
+    0,
+    Math.min(5, Number(feedback.rating || 0))
+  );
+
+  const stars = "⭐".repeat(rating) || "No rating";
+
+  const date = feedback.created_at
+    ? new Date(feedback.created_at).toLocaleString("en-US", {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone: "Europe/Berlin"
+      })
+    : "Unavailable";
+
+  const description = [
+    "A new feedback has been received for ZNX SHOP",
+    "Thank you for your feedback! ❤️",
+    "",
+    "📝 **Comment:**",
+    `\`${comment}\``,
+    "",
+    "⚡ **Rating:**",
+    `\`${stars}\``,
+    "",
+    "📆 **Date:**",
+    `\`${date}\``,
+    "",
+    `🆔 **Feedback ID:** ||${feedback.id || feedbackId}||`
+  ].join("\n");
+
+  await sendToDiscord({
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      title: "💬 New Feedback Received",
+      description: description.slice(0, 4000),
+      color: 0xE02050,
+      image: {
+        url: GIF_URL
+      },
+      footer: {
+        text: "ZNX SHOP • FEEDBACK"
+      },
+      timestamp: new Date().toISOString()
+    }],
+    components: [{
+      type: 1,
+      components: [{
+        type: 2,
+        style: 5,
+        label: "🌐 Visit our Website",
+        url: WEBSITE_URL
+      }]
+    }]
+  });
+
+  console.log("ZNX SHOP feedback notification sent!");
+}
+
+async function sendOrderNotification(payload) {
+  const invoice = payload.data?.invoice || {};
+  const items = Array.isArray(invoice.items)
+    ? invoice.items
+    : [];
+
+  const productText = items.length
+    ? items.map(item =>
+        item.product?.name ||
+        item.custom_name ||
+        item.variant?.name ||
+        "Product"
+      ).join(", ")
+    : "Order";
+
+  const quantity = items.reduce(
+    (sum, item) => sum + Number(item.quantity || 1),
+    0
+  );
+
+  const price = invoice.price ?? invoice.paid ?? "0.00";
+  const currency = invoice.currency || "EUR";
+
+  const methodName =
+    invoice.payment_method?.name ||
+    invoice.gateway ||
+    "Unknown";
+
+  const gateway = invoice.gateway || "";
+
+  const method =
+    gateway &&
+    !methodName.toLowerCase().includes(gateway.toLowerCase())
+      ? `${methodName} (${gateway})`
+      : methodName;
+
+  const orderId = invoice.id || "Unavailable";
+
+  const description = [
+    "# ✅ NEW ORDER COMPLETED",
+    "━━━━━━━━━━━━━━━━━━━━",
+    `**Product:**\n${productText}`,
+    "",
+    `**Quantity:** \`${quantity}\``,
+    `**Price:** \`${price} ${currency}\``,
+    `**Method:** \`${method}\``,
+    "",
+    `**Order ID:** ||${orderId}||`
+  ].join("\n");
+
+  await sendToDiscord({
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      description: description.slice(0, 4000),
+      color: 0xE02050,
+      image: {
+        url: GIF_URL
+      },
+      footer: {
+        text: "ZNX SHOP • SALES"
+      },
+      timestamp: new Date().toISOString()
+    }]
+  });
+
+  console.log("ZNX SHOP sale notification sent!");
+}
+
 app.post(
   "/sellauth/webhook",
   express.raw({ type: "application/json" }),
@@ -72,12 +251,9 @@ app.post(
       }
 
       const payload = JSON.parse(req.body.toString("utf8"));
+      const event = payload.type || payload.event;
 
-      if (payload.type === "webhook.test") {
-        return res.sendStatus(200);
-      }
-
-      if (payload.type !== "invoice.completed") {
+      if (event === "webhook.test") {
         return res.sendStatus(200);
       }
 
@@ -85,89 +261,31 @@ app.post(
         return res.sendStatus(500);
       }
 
-      const invoice = payload.data?.invoice || {};
-      const items = Array.isArray(invoice.items)
-        ? invoice.items
-        : [];
-
-      const productText = items.length
-        ? items.map(item =>
-            item.product?.name ||
-            item.custom_name ||
-            item.variant?.name ||
-            "Product"
-          ).join(", ")
-        : "Order";
-
-      const quantity = items.reduce(
-        (sum, item) => sum + Number(item.quantity || 1),
-        0
-      );
-
-      const price = invoice.price ?? invoice.paid ?? "0.00";
-      const currency = invoice.currency || "EUR";
-
-      const methodName =
-        invoice.payment_method?.name ||
-        invoice.gateway ||
-        "Unknown";
-
-      const gateway = invoice.gateway || "";
-
-      const method =
-        gateway &&
-        !methodName.toLowerCase().includes(gateway.toLowerCase())
-          ? `${methodName} (${gateway})`
-          : methodName;
-
-      const orderId = invoice.id || "Unavailable";
-
-      const description = [
-        "# ✅ NEW ORDER COMPLETED",
-        "━━━━━━━━━━━━━━━━━━━━",
-        `**Product:**\n${productText}`,
-        "",
-        `**Quantity:** \`${quantity}\``,
-        `**Price:** \`${price} ${currency}\``,
-        `**Method:** \`${method}\``,
-        "",
-        `**Order ID:** ||${orderId}||`
-      ].join("\n");
-
-      const response = await fetch(DISCORD_WEBHOOK, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          allowed_mentions: { parse: [] },
-          embeds: [{
-            description: description.slice(0, 4000),
-            color: 0xE02050,
-            image: {
-              url: GIF_URL
-            },
-            footer: {
-              text: "ZNX SHOP • SALES"
-            },
-            timestamp: new Date().toISOString()
-          }]
-        })
-      });
-
-      if (!response.ok) {
-        console.error(
-          "Discord error:",
-          await response.text()
-        );
-        return res.sendStatus(500);
+      if (event === "invoice.completed") {
+        await sendOrderNotification(payload);
+        return res.sendStatus(200);
       }
 
-      console.log("ZNX SHOP sale notification sent!");
+      if (event === "feedback.created") {
+        const feedbackId =
+          payload.data?.id ||
+          payload.data?.feedback_id ||
+          payload.data?.feedback?.id;
+
+        if (!feedbackId) {
+          console.error("Feedback ID missing from webhook");
+          return res.sendStatus(400);
+        }
+
+        await sendFeedbackNotification(feedbackId);
+        return res.sendStatus(200);
+      }
+
+      console.log("Ignored event:", event);
       return res.sendStatus(200);
 
     } catch (error) {
-      console.error("Webhook error:", error);
+      console.error("Webhook error:", error.message);
       return res.sendStatus(500);
     }
   }
