@@ -19,7 +19,7 @@ app.post(
     try {
       const signature = req.headers["x-signature"];
 
-      if (!SELLAUTH_SECRET || !signature) {
+      if (!signature || !SELLAUTH_SECRET || !DISCORD_WEBHOOK) {
         return res.sendStatus(401);
       }
 
@@ -28,48 +28,110 @@ app.post(
         .update(req.body)
         .digest("hex");
 
-      const a = Buffer.from(signature, "hex");
-      const b = Buffer.from(expected, "hex");
+      const received = Buffer.from(signature, "hex");
+      const correct = Buffer.from(expected, "hex");
 
-      if (a.length !== b.length ||
-          !crypto.timingSafeEqual(a, b)) {
+      if (
+        received.length !== correct.length ||
+        !crypto.timingSafeEqual(received, correct)
+      ) {
         return res.sendStatus(401);
       }
 
       const payload = JSON.parse(req.body.toString());
+      const data = payload.data || payload;
 
-      if (payload.event === "NOTIFICATION.SHOP_INVOICE_PROCESSED") {
-        const invoiceId = payload.data?.invoice_id || "Unknown";
+      const event = String(payload.event || payload.type || "").toLowerCase();
 
-        if (!DISCORD_WEBHOOK) {
-          return res.sendStatus(500);
-        }
-
-        await fetch(DISCORD_WEBHOOK, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            embeds: [{
-              title: "🛍️ NEW ORDER COMPLETED",
-              description: "A new order was received at ZNX SHOP!",
-              color: 0xE02050,
-              fields: [
-                {
-                  name: "Invoice ID",
-                  value: String(invoiceId),
-                  inline: true
-                }
-              ],
-              footer: { text: "ZNX SHOP • Automatic Sales" }
-            }]
-          })
-        });
+      if (event !== "invoice.completed") {
+        return res.sendStatus(200);
       }
 
-      res.sendStatus(200);
+      const invoiceId =
+        data.invoice_id || data.id || payload.id || "Unknown";
+
+      const items =
+        data.items ||
+        data.products ||
+        data.invoice?.items ||
+        [];
+
+      const productText = Array.isArray(items) && items.length
+        ? items.map(item => {
+            const name =
+              item.name ||
+              item.product?.name ||
+              item.title ||
+              "Product";
+
+            const quantity = item.quantity || 1;
+            return `• ${name} × ${quantity}`;
+          }).join("\n")
+        : "Order details unavailable";
+
+      const amount =
+        data.total ||
+        data.total_amount ||
+        data.price ||
+        data.amount ||
+        data.invoice?.total ||
+        "Not provided";
+
+      const payment =
+        data.payment_method ||
+        data.gateway ||
+        data.payment?.method ||
+        "Not provided";
+
+      const embed = {
+        title: "🛍️ NEW ORDER COMPLETED",
+        description: "A new order was completed at **ZNX SHOP**!",
+        color: 0xE02050,
+        fields: [
+          {
+            name: "📦 Products",
+            value: String(productText).slice(0, 1024),
+            inline: false
+          },
+          {
+            name: "💰 Total",
+            value: String(amount),
+            inline: true
+          },
+          {
+            name: "💳 Payment",
+            value: String(payment),
+            inline: true
+          },
+          {
+            name: "🧾 Order ID",
+            value: String(invoiceId),
+            inline: false
+          }
+        ],
+        footer: {
+          text: "ZNX SHOP • Automatic Sales"
+        },
+        timestamp: new Date().toISOString()
+      };
+
+      const response = await fetch(DISCORD_WEBHOOK, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ embeds: [embed] })
+      });
+
+      if (!response.ok) {
+        console.error("Discord error:", await response.text());
+        return res.sendStatus(500);
+      }
+
+      return res.sendStatus(200);
     } catch (error) {
-      console.error(error);
-      res.sendStatus(500);
+      console.error("Webhook error:", error);
+      return res.sendStatus(500);
     }
   }
 );
