@@ -21,9 +21,11 @@ const SELLAUTH_API_KEY = process.env.SELLAUTH_API_KEY;
 const SHOP_ID = 285769;
 const WEBSITE_URL = "https://znx-shop.mysellauth.com/";
 
-const GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
+const FEEDBACK_GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b17655c&is=6b1613dc&hm=2496dd3cb9925feb587973928f878fbba62824e0fb43cf7d3240f159eec92e50&";
 
-// REAL DISCORD BOT
+const SALES_GIF_URL = "https://cdn.discordapp.com/attachments/1510707281770188936/1579317306650132500/standard_25.gif?ex=6b1ea59c&is=6b1d541c&hm=247706eb518d3ee249c8aae493f9cd66d961fb510d6d9ac27262b349a0c90d2f&";
+
+// DISCORD BOT
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
@@ -246,7 +248,7 @@ async function sendFeedbackNotification(feedbackId) {
       title: "💬 New Feedback Received",
       description: description.slice(0, 4000),
       color: 0xE02050,
-      image: { url: GIF_URL },
+      image: { url: FEEDBACK_GIF_URL },
       footer: { text: "ZNX SHOP • FEEDBACK" },
       timestamp: new Date().toISOString()
     }],
@@ -272,13 +274,18 @@ async function sendOrderNotification(payload) {
     : [];
 
   const productText = items.length
-    ? items.map(item =>
-        item.product?.name ||
-        item.custom_name ||
-        item.variant?.name ||
-        "Product"
-      ).join(", ")
-    : "Order";
+    ? items.map(item => {
+        const name =
+          item.product?.name ||
+          item.custom_name ||
+          item.variant?.name ||
+          "Product";
+
+        const qty = Number(item.quantity || 1);
+
+        return `<a:emoji_5:1581397438944776332> (\`${qty}x\` ${name})`;
+      }).join("\n")
+    : "<a:emoji_5:1581397438944776332> (\`1x\` Product)";
 
   const quantity = items.reduce(
     (sum, item) => sum + Number(item.quantity || 1),
@@ -304,15 +311,16 @@ async function sendOrderNotification(payload) {
   const orderId = invoice.id || "Unavailable";
 
   const description = [
-    "# ✅ NEW ORDER COMPLETED",
+    "# <a:emoji_2:1581396256222355456> NEW ORDER COMPLETED",
     "━━━━━━━━━━━━━━━━━━━━",
-    `**Product:**\n${productText}`,
+    "**Product:**",
+    productText,
     "",
-    `**Quantity:** \`${quantity}\``,
-    `**Price:** \`${price} ${currency}\``,
-    `**Method:** \`${method}\``,
+    "<:emoji_10:1581405621536694313> **Quantity:** `" + quantity + "`",
+    "<a:emoji_11:1581405642009350285> **Price:** `" + price + " " + currency + "`",
+    "<a:emoji_10:1581403249569960007> **Method:** `" + method + "`",
     "",
-    `**Order ID:** ||${orderId}||`
+    "<a:emoji_12:1581406447563051169> **Order ID:** ||" + orderId + "||"
   ].join("\n");
 
   await sendToDiscord({
@@ -320,7 +328,7 @@ async function sendOrderNotification(payload) {
     embeds: [{
       description: description.slice(0, 4000),
       color: 0xE02050,
-      image: { url: GIF_URL },
+      image: { url: SALES_GIF_URL },
       footer: { text: "ZNX SHOP • SALES" },
       timestamp: new Date().toISOString()
     }]
@@ -394,3 +402,4 @@ if (DISCORD_BOT_TOKEN) {
 } else {
   console.error("DISCORD_BOT_TOKEN is missing!");
 }
+
